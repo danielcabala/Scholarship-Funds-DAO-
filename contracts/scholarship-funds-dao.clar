@@ -9,10 +9,14 @@
 (define-constant ERR_PROPOSAL_EXPIRED (err u7))
 (define-constant ERR_PROPOSAL_NOT_APPROVED (err u8))
 (define-constant ERR_INVALID_AMOUNT (err u9))
+(define-constant ERR_MILESTONE_NOT_FOUND (err u10))
+(define-constant ERR_MILESTONE_ALREADY_RELEASED (err u11))
+(define-constant ERR_NOT_RECIPIENT (err u12))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var total-funds uint u0)
 (define-data-var voting-period uint u1440)
+(define-data-var milestone-counter uint u0)
 
 (define-map students principal bool)
 
@@ -35,6 +39,23 @@
   {vote: bool, voted-at: uint}
 )
 
+(define-map milestones
+  uint
+  {
+    proposal-id: uint,
+    recipient: principal,
+    amount: uint,
+    description: (string-ascii 256),
+    released: bool,
+    created-at: uint
+  }
+)
+
+(define-map proposal-milestones
+  uint
+  {milestone-ids: (list 10 uint)}
+)
+
 (define-read-only (get-proposal (proposal-id uint))
   (map-get? proposals proposal-id)
 )
@@ -53,6 +74,14 @@
 
 (define-read-only (get-student-vote (proposal-id uint) (voter principal))
   (map-get? student-votes {proposal-id: proposal-id, voter: voter})
+)
+
+(define-read-only (get-milestone (milestone-id uint))
+  (map-get? milestones milestone-id)
+)
+
+(define-read-only (get-proposal-milestones (proposal-id uint))
+  (map-get? proposal-milestones proposal-id)
 )
 
 (define-read-only (is-proposal-approved (proposal-id uint))
@@ -188,6 +217,63 @@
     total-funds: (var-get total-funds),
     proposal-count: (var-get proposal-counter),
     voting-period: (var-get voting-period),
-    contract-balance: (stx-get-balance (as-contract tx-sender))
+    contract-balance: (stx-get-balance (as-contract tx-sender)),
+    milestone-count: (var-get milestone-counter)
   }
+)
+
+(define-public (create-milestone (proposal-id uint) (amount uint) (description (string-ascii 256)))
+  (let ((proposal (unwrap! (get-proposal proposal-id) ERR_PROPOSAL_NOT_FOUND))
+        (milestone-id (+ (var-get milestone-counter) u1))
+        (current-milestones (default-to {milestone-ids: (list)} (get-proposal-milestones proposal-id)))
+        (milestone-list (get milestone-ids current-milestones)))
+    (asserts! (is-eq tx-sender (get proposer proposal)) ERR_UNAUTHORIZED)
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (get executed proposal) ERR_PROPOSAL_NOT_APPROVED)
+    (asserts! (< (len milestone-list) u10) ERR_INVALID_AMOUNT)
+    
+    (map-set milestones milestone-id
+      {
+        proposal-id: proposal-id,
+        recipient: (get recipient proposal),
+        amount: amount,
+        description: description,
+        released: false,
+        created-at: stacks-block-height
+      }
+    )
+    
+    (map-set proposal-milestones proposal-id
+      {milestone-ids: (unwrap-panic (as-max-len? (append milestone-list milestone-id) u10))}
+    )
+    
+    (var-set milestone-counter milestone-id)
+    (ok milestone-id)
+  )
+)
+
+(define-public (release-milestone (milestone-id uint))
+  (let ((milestone (unwrap! (get-milestone milestone-id) ERR_MILESTONE_NOT_FOUND))
+        (proposal (unwrap! (get-proposal (get proposal-id milestone)) ERR_PROPOSAL_NOT_FOUND)))
+    (asserts! (is-eq tx-sender (get proposer proposal)) ERR_UNAUTHORIZED)
+    (asserts! (not (get released milestone)) ERR_MILESTONE_ALREADY_RELEASED)
+    (asserts! (>= (var-get total-funds) (get amount milestone)) ERR_INSUFFICIENT_FUNDS)
+    
+    (try! (as-contract (stx-transfer? (get amount milestone) tx-sender (get recipient milestone))))
+    
+    (map-set milestones milestone-id
+      (merge milestone {released: true})
+    )
+    
+    (var-set total-funds (- (var-get total-funds) (get amount milestone)))
+    (ok true)
+  )
+)
+
+(define-public (request-milestone-release (milestone-id uint))
+  (let ((milestone (unwrap! (get-milestone milestone-id) ERR_MILESTONE_NOT_FOUND)))
+    (asserts! (is-eq tx-sender (get recipient milestone)) ERR_NOT_RECIPIENT)
+    (asserts! (not (get released milestone)) ERR_MILESTONE_ALREADY_RELEASED)
+    (ok true)
+  )
 )
