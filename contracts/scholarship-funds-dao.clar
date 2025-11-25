@@ -12,6 +12,8 @@
 (define-constant ERR_MILESTONE_NOT_FOUND (err u10))
 (define-constant ERR_MILESTONE_ALREADY_RELEASED (err u11))
 (define-constant ERR_NOT_RECIPIENT (err u12))
+(define-constant ERR_SELF_DELEGATION (err u13))
+(define-constant ERR_DELEGATE_NOT_REGISTERED (err u14))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var total-funds uint u0)
@@ -19,6 +21,11 @@
 (define-data-var milestone-counter uint u0)
 
 (define-map students principal bool)
+
+(define-map delegations
+  principal
+  {delegate: principal, delegated-at: uint}
+)
 
 (define-map proposals
   uint
@@ -84,6 +91,17 @@
   (map-get? proposal-milestones proposal-id)
 )
 
+(define-read-only (get-delegation (student principal))
+  (map-get? delegations student)
+)
+
+(define-read-only (get-effective-voter (voter principal))
+  (match (get-delegation voter)
+    delegation (get delegate delegation)
+    voter
+  )
+)
+
 (define-read-only (is-proposal-approved (proposal-id uint))
   (let ((proposal (unwrap! (get-proposal proposal-id) false)))
     (> (get votes-for proposal) (get votes-against proposal))
@@ -145,6 +163,55 @@
     
     (map-set student-votes
       {proposal-id: proposal-id, voter: tx-sender}
+      {vote: vote, voted-at: stacks-block-height}
+    )
+    
+    (if vote
+      (map-set proposals proposal-id
+        (merge proposal {votes-for: (+ (get votes-for proposal) u1)})
+      )
+      (map-set proposals proposal-id
+        (merge proposal {votes-against: (+ (get votes-against proposal) u1)})
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (delegate-vote (delegate principal))
+  (begin
+    (asserts! (get-student tx-sender) ERR_NOT_REGISTERED)
+    (asserts! (get-student delegate) ERR_DELEGATE_NOT_REGISTERED)
+    (asserts! (not (is-eq tx-sender delegate)) ERR_SELF_DELEGATION)
+    
+    (map-set delegations tx-sender
+      {delegate: delegate, delegated-at: stacks-block-height}
+    )
+    (ok true)
+  )
+)
+
+(define-public (revoke-delegation)
+  (begin
+    (asserts! (get-student tx-sender) ERR_NOT_REGISTERED)
+    (asserts! (is-some (get-delegation tx-sender)) ERR_UNAUTHORIZED)
+    
+    (map-delete delegations tx-sender)
+    (ok true)
+  )
+)
+
+(define-public (vote-as-delegate (delegator principal) (proposal-id uint) (vote bool))
+  (let ((proposal (unwrap! (get-proposal proposal-id) ERR_PROPOSAL_NOT_FOUND))
+        (delegation (unwrap! (get-delegation delegator) ERR_UNAUTHORIZED)))
+    (asserts! (get-student delegator) ERR_NOT_REGISTERED)
+    (asserts! (is-eq tx-sender (get delegate delegation)) ERR_UNAUTHORIZED)
+    (asserts! (is-none (get-student-vote proposal-id delegator)) ERR_ALREADY_VOTED)
+    (asserts! (is-proposal-active proposal-id) ERR_PROPOSAL_EXPIRED)
+    
+    (map-set student-votes
+      {proposal-id: proposal-id, voter: delegator}
       {vote: vote, voted-at: stacks-block-height}
     )
     
