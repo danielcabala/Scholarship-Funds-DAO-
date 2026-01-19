@@ -14,6 +14,7 @@
 (define-constant ERR_NOT_RECIPIENT (err u12))
 (define-constant ERR_SELF_DELEGATION (err u13))
 (define-constant ERR_DELEGATE_NOT_REGISTERED (err u14))
+(define-constant ERR_PROPOSAL_CANCELED (err u15))
 
 (define-data-var proposal-counter uint u0)
 (define-data-var total-funds uint u0)
@@ -39,6 +40,11 @@
     created-at: uint,
     executed: bool
   }
+)
+
+(define-map canceled-proposals
+  uint
+  bool
 )
 
 (define-map student-votes
@@ -95,6 +101,10 @@
   (map-get? delegations student)
 )
 
+(define-read-only (is-proposal-canceled (proposal-id uint))
+  (default-to false (map-get? canceled-proposals proposal-id))
+)
+
 (define-read-only (get-effective-voter (voter principal))
   (match (get-delegation voter)
     delegation (get delegate delegation)
@@ -103,8 +113,11 @@
 )
 
 (define-read-only (is-proposal-approved (proposal-id uint))
-  (let ((proposal (unwrap! (get-proposal proposal-id) false)))
-    (> (get votes-for proposal) (get votes-against proposal))
+  (if (is-proposal-canceled proposal-id)
+    false
+    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
+      (> (get votes-for proposal) (get votes-against proposal))
+    )
   )
 )
 
@@ -231,6 +244,7 @@
 (define-public (execute-proposal (proposal-id uint))
   (let ((proposal (unwrap! (get-proposal proposal-id) ERR_PROPOSAL_NOT_FOUND)))
     (asserts! (not (get executed proposal)) ERR_PROPOSAL_NOT_APPROVED)
+    (asserts! (not (is-proposal-canceled proposal-id)) ERR_PROPOSAL_CANCELED)
     (asserts! (not (is-proposal-active proposal-id)) ERR_PROPOSAL_EXPIRED)
     (asserts! (is-proposal-approved proposal-id) ERR_PROPOSAL_NOT_APPROVED)
     (asserts! (>= (var-get total-funds) (get amount proposal)) ERR_INSUFFICIENT_FUNDS)
@@ -242,6 +256,16 @@
     )
     
     (var-set total-funds (- (var-get total-funds) (get amount proposal)))
+    (ok true)
+  )
+)
+
+(define-public (cancel-proposal (proposal-id uint))
+  (let ((proposal (unwrap! (get-proposal proposal-id) ERR_PROPOSAL_NOT_FOUND)))
+    (asserts! (or (is-eq tx-sender (get proposer proposal)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (not (get executed proposal)) ERR_PROPOSAL_NOT_APPROVED)
+    (asserts! (not (is-proposal-canceled proposal-id)) ERR_PROPOSAL_CANCELED)
+    (map-set canceled-proposals proposal-id true)
     (ok true)
   )
 )
@@ -272,6 +296,7 @@
       active: (is-proposal-active proposal-id),
       approved: (is-proposal-approved proposal-id),
       executed: (get executed proposal),
+      canceled: (is-proposal-canceled proposal-id),
       votes-for: (get votes-for proposal),
       votes-against: (get votes-against proposal)
     })
